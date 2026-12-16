@@ -6,6 +6,10 @@
 
 - **Probe security context.** New `probeConfig.securityContext` and `probeConfig.podSecurityContext` chart values (env `PROBE_SECURITY_CONTEXT` / `PROBE_POD_SECURITY_CONTEXT`, JSON) are applied to every probe container and pod, so probes can run under the restricted Pod Security Standard (non-root, read-only root filesystem, no capabilities, `RuntimeDefault` seccomp). Unset by default: probe pods are unchanged.
 
+### Probe image
+
+- The image now runs as its non-root `netchecks` user (uid/gid 1000), which it declared but never switched to.
+
 ## 0.11.0
 
 ### Helm Chart

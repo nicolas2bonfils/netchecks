@@ -31,8 +31,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     USER_GID=1000
 
 
+# The unprivileged user the probe runs as (numeric, so the kubelet can verify
+# runAsNonRoot without a runAsUser override)
+RUN groupadd --gid ${USER_GID} ${USERNAME} \
+    && useradd --uid ${USER_UID} --gid ${USER_GID} --no-create-home --shell /usr/sbin/nologin ${USERNAME}
+
 # Copy the virtual environment and application from the build stage
-COPY --from=build --chown=${USERNAME}:${USER_GID} /app /app
+COPY --from=build --chown=${USER_UID}:${USER_GID} /app /app
+
+USER ${USER_UID}:${USER_GID}
 
 ENTRYPOINT ["netcheck"]
 CMD ["http", "-v"]
