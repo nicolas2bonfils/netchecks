@@ -67,6 +67,14 @@ spec:
             - name: PROBE_RESOURCES
               value: {{ toJson . | quote }}
             {{- end }}
+            {{- with .Values.probeConfig.securityContext }}
+            - name: PROBE_SECURITY_CONTEXT
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with .Values.probeConfig.podSecurityContext }}
+            - name: PROBE_POD_SECURITY_CONTEXT
+              value: {{ toJson . | quote }}
+            {{- end }}
       {{- with .Values.operator.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

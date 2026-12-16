@@ -653,6 +653,7 @@ fn build_job_spec(na: &NetworkAssertion, config: &OperatorConfig) -> JobSpec {
         command: Some(command),
         volume_mounts: Some(volume_mounts),
         resources: config.probe_resources.clone(),
+        security_context: config.probe_security_context.clone(),
         ..Default::default()
     };
 
@@ -665,6 +666,7 @@ fn build_job_spec(na: &NetworkAssertion, config: &OperatorConfig) -> JobSpec {
             restart_policy: Some("Never".to_string()),
             containers: vec![container],
             volumes: Some(volumes),
+            security_context: config.probe_pod_security_context.clone(),
             ..Default::default()
         }),
     };
@@ -1146,6 +1148,8 @@ mod tests {
             probe_image_tag: "test".to_string(),
             probe_image_pull_policy: "IfNotPresent".to_string(),
             probe_resources: None,
+            probe_security_context: None,
+            probe_pod_security_context: None,
             policy_report_max_results: 100,
         }
     }
@@ -1324,6 +1328,50 @@ mod tests {
 
         let container = &job_spec.template.spec.as_ref().unwrap().containers[0];
         assert!(container.resources.is_none());
+    }
+
+    #[test]
+    fn build_job_spec_applies_probe_security_contexts() {
+        let na = test_network_assertion("sc-test", vec![simple_http_rule()]);
+        let mut config = test_config();
+        config.probe_security_context = Some(
+            serde_json::from_str(
+                r#"{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}"#,
+            )
+            .unwrap(),
+        );
+        config.probe_pod_security_context = Some(
+            serde_json::from_str(
+                r#"{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}}"#,
+            )
+            .unwrap(),
+        );
+        let job_spec = build_job_spec(&na, &config);
+
+        let pod_spec = job_spec.template.spec.as_ref().unwrap();
+        let sc = pod_spec.containers[0]
+            .security_context
+            .as_ref()
+            .expect("container securityContext set");
+        assert_eq!(sc.read_only_root_filesystem, Some(true));
+        assert_eq!(sc.allow_privilege_escalation, Some(false));
+        let psc = pod_spec
+            .security_context
+            .as_ref()
+            .expect("pod securityContext set");
+        assert_eq!(psc.run_as_non_root, Some(true));
+        assert_eq!(psc.run_as_user, Some(65534));
+    }
+
+    #[test]
+    fn build_job_spec_no_security_contexts_when_unset() {
+        let na = test_network_assertion("sc-test", vec![simple_http_rule()]);
+        let config = test_config();
+        let job_spec = build_job_spec(&na, &config);
+
+        let pod_spec = job_spec.template.spec.as_ref().unwrap();
+        assert!(pod_spec.containers[0].security_context.is_none());
+        assert!(pod_spec.security_context.is_none());
     }
 
     #[test]

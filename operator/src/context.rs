@@ -1,6 +1,6 @@
 //! Shared operator context — configuration, Kubernetes client, and observability.
 
-use k8s_openapi::api::core::v1::ResourceRequirements;
+use k8s_openapi::api::core::v1::{PodSecurityContext, ResourceRequirements, SecurityContext};
 use kube::discovery::ApiResource;
 use tokio::sync::OnceCell;
 
@@ -90,6 +90,12 @@ pub struct OperatorConfig {
     /// Default resource requests/limits applied to probe containers.
     /// `None` means no resources stanza is set on created Jobs (cluster default).
     pub probe_resources: Option<ResourceRequirements>,
+    /// Container-level security context applied to probe containers.
+    /// `None` means no securityContext is set on the container.
+    pub probe_security_context: Option<SecurityContext>,
+    /// Pod-level security context applied to probe pods.
+    /// `None` means no securityContext is set on the pod.
+    pub probe_pod_security_context: Option<PodSecurityContext>,
     /// Maximum number of results stored in a PolicyReport.
     pub policy_report_max_results: usize,
 }
@@ -104,7 +110,9 @@ impl OperatorConfig {
                 .unwrap_or_else(|_| "main".to_string()),
             probe_image_pull_policy: std::env::var("PROBE_IMAGE_PULL_POLICY")
                 .unwrap_or_else(|_| "IfNotPresent".to_string()),
-            probe_resources: parse_probe_resources(),
+            probe_resources: parse_json_env("PROBE_RESOURCES"),
+            probe_security_context: parse_json_env("PROBE_SECURITY_CONTEXT"),
+            probe_pod_security_context: parse_json_env("PROBE_POD_SECURITY_CONTEXT"),
             policy_report_max_results: std::env::var("POLICY_REPORT_MAX_RESULTS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -113,21 +121,24 @@ impl OperatorConfig {
     }
 }
 
-/// Parse `PROBE_RESOURCES` (JSON-encoded `ResourceRequirements`) from the
-/// environment. Empty / unset / `{}` returns `None`; malformed JSON is logged
-/// and treated as unset so a typo in Helm values can't crash-loop the operator.
-fn parse_probe_resources() -> Option<ResourceRequirements> {
-    let raw = std::env::var("PROBE_RESOURCES").ok()?;
+/// Parse a JSON-encoded Kubernetes object (e.g. `ResourceRequirements` from
+/// `PROBE_RESOURCES`, `SecurityContext` from `PROBE_SECURITY_CONTEXT`) from the
+/// environment variable `name`. Empty / unset / `{}` returns `None`; malformed
+/// JSON is logged and treated as unset so a typo in Helm values can't
+/// crash-loop the operator.
+fn parse_json_env<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    let raw = std::env::var(name).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return None;
     }
-    match serde_json::from_str::<ResourceRequirements>(trimmed) {
-        Ok(rr) => Some(rr),
+    match serde_json::from_str::<T>(trimmed) {
+        Ok(value) => Some(value),
         Err(err) => {
             tracing::warn!(
                 error = %err,
-                "PROBE_RESOURCES is not valid JSON ResourceRequirements; ignoring"
+                variable = name,
+                "environment variable is not valid JSON for its Kubernetes type; ignoring"
             );
             None
         }
@@ -222,6 +233,8 @@ mod tests {
             std::env::remove_var("PROBE_IMAGE_TAG");
             std::env::remove_var("PROBE_IMAGE_PULL_POLICY");
             std::env::remove_var("PROBE_RESOURCES");
+            std::env::remove_var("PROBE_SECURITY_CONTEXT");
+            std::env::remove_var("PROBE_POD_SECURITY_CONTEXT");
             std::env::remove_var("POLICY_REPORT_MAX_RESULTS");
         }
         let config = OperatorConfig::from_env();
@@ -229,6 +242,8 @@ mod tests {
         assert_eq!(config.probe_image_tag, "main");
         assert_eq!(config.probe_image_pull_policy, "IfNotPresent");
         assert!(config.probe_resources.is_none());
+        assert!(config.probe_security_context.is_none());
+        assert!(config.probe_pod_security_context.is_none());
         assert_eq!(config.policy_report_max_results, 1000);
     }
 
@@ -320,6 +335,58 @@ mod tests {
         assert_eq!(config.policy_report_max_results, 1000);
         unsafe {
             std::env::remove_var("POLICY_REPORT_MAX_RESULTS");
+        }
+    }
+
+    #[test]
+    fn probe_security_contexts_parse_valid_json() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        unsafe {
+            std::env::set_var(
+                "PROBE_SECURITY_CONTEXT",
+                r#"{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}"#,
+            );
+            std::env::set_var(
+                "PROBE_POD_SECURITY_CONTEXT",
+                r#"{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}}"#,
+            );
+        }
+        let config = OperatorConfig::from_env();
+        let sc = config
+            .probe_security_context
+            .expect("container context set");
+        assert_eq!(sc.read_only_root_filesystem, Some(true));
+        assert_eq!(sc.allow_privilege_escalation, Some(false));
+        assert_eq!(
+            sc.capabilities.and_then(|c| c.drop),
+            Some(vec!["ALL".to_string()])
+        );
+        let psc = config.probe_pod_security_context.expect("pod context set");
+        assert_eq!(psc.run_as_non_root, Some(true));
+        assert_eq!(psc.run_as_user, Some(65534));
+        assert_eq!(
+            psc.seccomp_profile.map(|p| p.type_),
+            Some("RuntimeDefault".to_string())
+        );
+        unsafe {
+            std::env::remove_var("PROBE_SECURITY_CONTEXT");
+            std::env::remove_var("PROBE_POD_SECURITY_CONTEXT");
+        }
+    }
+
+    #[test]
+    fn probe_security_context_malformed_or_empty_is_none() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        unsafe {
+            std::env::set_var("PROBE_SECURITY_CONTEXT", "{not json");
+            std::env::set_var("PROBE_POD_SECURITY_CONTEXT", "{}");
+        }
+        let config = OperatorConfig::from_env();
+        assert!(config.probe_security_context.is_none());
+        assert!(config.probe_pod_security_context.is_none());
+        unsafe {
+            std::env::remove_var("PROBE_SECURITY_CONTEXT");
+            std::env::remove_var("PROBE_POD_SECURITY_CONTEXT");
         }
     }
 }

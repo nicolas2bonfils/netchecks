@@ -109,6 +109,21 @@ probeConfig:
 #      cpu: "20m"
 #      memory: "64Mi"
 
+  # Security context for the probe container and pod. Empty by default (the
+  # probe pods get none, as before). Example for clusters enforcing the
+  # restricted Pod Security Standard:
+  securityContext: {}
+#    allowPrivilegeEscalation: false
+#    readOnlyRootFilesystem: true
+#    capabilities:
+#      drop: [ALL]
+  podSecurityContext: {}
+#    runAsNonRoot: true
+#    runAsUser: 65534
+#    runAsGroup: 65534
+#    seccompProfile:
+#      type: RuntimeDefault
+
   imagePullSecrets: []
 
 #  serviceAccount:
